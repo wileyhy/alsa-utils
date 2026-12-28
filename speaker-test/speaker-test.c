@@ -23,7 +23,7 @@
  *
  * Main program by James Courtier-Dutton (including some source code fragments from the alsa project.)
  * Some cleanup from Daniel Caujolle-Bert <segfault@club-internet.fr>
- * Pink noise option added Nathan Hurst, 
+ * Pink noise option added Nathan Hurst,
  *   based on generator by Phil Burk (pink.c)
  * ST-2095 noise option added Rick Sayre,
  *   based on generator specified by SMPTE ST-2095:1-2015
@@ -72,6 +72,17 @@
 
 #ifdef SND_CHMAP_API_VERSION
 #define CONFIG_SUPPORT_CHMAP	1
+#endif
+
+/* fallback definitions for older alsa-lib */
+#ifndef SND_PCM_LIMIT_RATE_MIN
+#define SND_PCM_LIMIT_RATE_MIN 4000
+#endif
+#ifndef SND_PCM_LIMIT_RATE_MAX
+#define SND_PCM_LIMIT_RATE_MAX 768000
+#endif
+#ifndef SND_PCM_LIMIT_CHANNELS_MAX
+#define SND_PCM_LIMIT_CHANNELS_MAX 1024
 #endif
 
 enum {
@@ -399,17 +410,18 @@ static void do_generate(uint8_t *frames, int channel, int count,
  * Sine generator
  */
 typedef struct {
-  double a;
-  double s;
-  double c;
+  double coef;   /* oscillator coefficient 2*sin(pi*freq/rate) */
+  double sinv;   /* sine state (the output sample) */
+  double cosv;   /* cosine (quadrature) state */
 } sine_t;
 
 static void init_sine(sine_t *sine)
 {
   // symplectic integration for fast, stable harmonic oscillator
-  sine->a = 2.0*M_PI * freq / rate;
-  sine->c = 1.0;
-  sine->s = 0.0;
+  double w = M_PI * freq / rate;
+  sine->coef = 2.0*sin(w);
+  sine->cosv = cos(w);
+  sine->sinv = 0.0;
 }
 
 static value_t generate_sine(void *arg)
@@ -417,13 +429,13 @@ static value_t generate_sine(void *arg)
   sine_t *sine = arg;
   value_t res;
 
-  res.f = sine->s * generator_scale;
+  res.f = sine->sinv * generator_scale;
   if (format != SND_PCM_FORMAT_FLOAT_LE)
     res.i = res.f * INT32_MAX;
 
   // update the oscillator
-  sine->c -= sine->a * sine->s;
-  sine->s += sine->a * sine->c;
+  sine->cosv -= sine->coef * sine->sinv;
+  sine->sinv += sine->coef * sine->cosv;
   return res;
 }
 
@@ -663,7 +675,7 @@ static int xrun_recovery(snd_pcm_t *handle, int err) {
     if (err < 0)
       fprintf(stderr, _("Can't recovery from underrun, prepare failed: %s\n"), snd_strerror(err));
     return 0;
-  } 
+  }
   else if (err == -ESTRPIPE) {
 
     while ((err = snd_pcm_resume(handle)) == -EAGAIN)
@@ -748,7 +760,7 @@ static int check_wav_file(int channel, const char *name)
     fprintf(stderr, _("Invalid WAV file %s\n"), wav_file[channel]);
     goto error;
   }
-  
+
   if (header.hdr.magic != WAV_RIFF || header.hdr.type != WAV_WAVE) {
     fprintf(stderr, _("Not a WAV file: %s\n"), wav_file[channel]);
     goto error;
@@ -760,7 +772,7 @@ static int check_wav_file(int channel, const char *name)
   }
   if (header.body.channels != LE_SHORT(1)) {
     fprintf(stderr, _("%s is not a mono stream (%d channels)\n"),
-	    wav_file[channel], LE_SHORT(header.body.channels)); 
+	    wav_file[channel], LE_SHORT(header.body.channels));
     goto error;
   }
   if (header.body.rate != LE_INT(rate)) {
@@ -956,7 +968,7 @@ static int write_loop(snd_pcm_t *handle, int channel, int periods, uint8_t *fram
     }
     return err;
   }
-    
+
 
   if (periods <= 0)
     periods = 1;
@@ -1089,21 +1101,21 @@ int main(int argc, char *argv[]) {
 
   snd_pcm_hw_params_alloca(&hwparams);
   snd_pcm_sw_params_alloca(&swparams);
- 
+
   nloops = 0;
   morehelp = 0;
 
   printf("\nspeaker-test %s\n\n", SND_UTIL_VERSION_STR);
   while (1) {
     int c;
-    
+
     if ((c = getopt_long(argc, argv, "hD:r:c:f:F:b:p:P:t:l:s:w:W:d:XS:"
 #ifdef CONFIG_SUPPORT_CHMAP
 			 "m:"
 #endif
 			 , long_option, NULL)) < 0)
       break;
-    
+
     switch (c) {
     case 'h':
       morehelp++;
@@ -1123,13 +1135,13 @@ int main(int argc, char *argv[]) {
       break;
     case 'r':
       rate = atoi(optarg);
-      rate = rate < 4000 ? 4000 : rate;
-      rate = rate > 768000 ? 768000 : rate;
+      rate = rate < SND_PCM_LIMIT_RATE_MIN ? SND_PCM_LIMIT_RATE_MIN : rate;
+      rate = rate > SND_PCM_LIMIT_RATE_MAX ? SND_PCM_LIMIT_RATE_MAX : rate;
       break;
     case 'c':
       channels = atoi(optarg);
       channels = channels < 1 ? 1 : channels;
-      channels = channels > 1024 ? 1024 : channels;
+      channels = channels > SND_PCM_LIMIT_CHANNELS_MAX ? SND_PCM_LIMIT_CHANNELS_MAX : channels;
       break;
     case 'f':
       freq = atof(optarg);

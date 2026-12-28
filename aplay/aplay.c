@@ -59,6 +59,14 @@
 
 #define ABS(a)  (a) < 0 ? -(a) : (a)
 
+/* fallback definitions for older alsa-lib */
+#ifndef SND_PCM_LIMIT_RATE_MIN
+#define SND_PCM_LIMIT_RATE_MIN 4000
+#endif
+#ifndef SND_PCM_LIMIT_RATE_MAX
+#define SND_PCM_LIMIT_RATE_MAX 768000
+#endif
+
 #ifdef SND_CHMAP_API_VERSION
 #define CONFIG_SUPPORT_CHMAP	1
 #endif
@@ -660,7 +668,7 @@ int main(int argc, char *argv[])
 			if (tmp < 1000)
 				tmp *= 1000;
 			rhwparams.rate = tmp;
-			if (tmp < 2000 || tmp > 768000) {
+			if (tmp < SND_PCM_LIMIT_RATE_MIN || tmp > SND_PCM_LIMIT_RATE_MAX) {
 				error(_("bad speed value %i"), tmp);
 				return 1;
 			}
@@ -2416,7 +2424,8 @@ static void voc_play(int fd, int ofs, char *name)
 	VocBlockType *bp;
 	VocVoiceData *vd;
 	VocExtBlock *eb;
-	size_t nextblock, in_buffer;
+	size_t nextblock, in_buffer, fill;
+	const size_t buf_size = 64 * 1024;
 	uint8_t *data, *buf;
 	char was_extended = 0, output = 0;
 	uint16_t *sp, repeat = 0;
@@ -2425,7 +2434,7 @@ static void voc_play(int fd, int ofs, char *name)
 #define COUNT(x)	nextblock -= x; in_buffer -= x; data += x
 #define COUNT1(x)	in_buffer -= x; data += x
 
-	data = buf = (uint8_t *)malloc(64 * 1024);
+	data = buf = (uint8_t *)malloc(buf_size);
 	buffer_pos = 0;
 	if (data == NULL) {
 		error(_("malloc error"));
@@ -2435,12 +2444,13 @@ static void voc_play(int fd, int ofs, char *name)
 		fprintf(stderr, _("Playing Creative Labs Channel file '%s'...\n"), name);
 	}
 	/* first we waste the rest of header, ugly but we don't need seek */
-	while (ofs > (ssize_t)chunk_bytes) {
-		if ((size_t)safe_read(fd, buf, chunk_bytes) != chunk_bytes) {
+	fill = chunk_bytes < buf_size ? chunk_bytes : buf_size;
+	while (ofs > (ssize_t)fill) {
+		if ((size_t)safe_read(fd, buf, fill) != fill) {
 			error(_("read error"));
 			prg_exit(EXIT_FAILURE);
 		}
-		ofs -= chunk_bytes;
+		ofs -= fill;
 	}
 	if (ofs) {
 		if (safe_read(fd, buf, ofs) != ofs) {
@@ -2462,7 +2472,8 @@ static void voc_play(int fd, int ofs, char *name)
 			if (in_buffer)
 				memcpy(buf, data, in_buffer);
 			data = buf;
-			if ((l = safe_read(fd, buf + in_buffer, chunk_bytes - in_buffer)) > 0)
+			fill = chunk_bytes < buf_size ? chunk_bytes : buf_size;
+			if ((l = safe_read(fd, buf + in_buffer, fill - in_buffer)) > 0)
 				in_buffer += l;
 			else if (!in_buffer) {
 				/* the file is truncated, so simulate 'Terminator' 
